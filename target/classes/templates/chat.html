@@ -1,0 +1,294 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Chat App</title>
+
+    <!-- SockJS + STOMP (v7 UMD — exposes StompJs global) -->
+    <script src="https://cdn.jsdelivr.net/npm/sockjs-client@1/dist/sockjs.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@stomp/stompjs@7.2.0/bundles/stomp.umd.js"></script>
+
+    <style>
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+
+        body {
+            font-family: Arial, sans-serif;
+            background: #f0f2f5;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            min-height: 100vh;
+        }
+
+        .card {
+            background: #fff;
+            border-radius: 10px;
+            box-shadow: 0 2px 12px rgba(0,0,0,0.12);
+            width: 100%;
+            max-width: 500px;
+            height: 90vh;
+            max-height: 700px;
+            display: flex;
+            flex-direction: column;
+            overflow: hidden;
+        }
+
+        .header {
+            background: #4a90e2;
+            color: #fff;
+            padding: 14px 18px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            flex-shrink: 0;
+        }
+        .header h2 { font-size: 1rem; }
+        .status {
+            font-size: 0.75rem;
+            padding: 3px 10px;
+            border-radius: 12px;
+            background: rgba(255,255,255,0.2);
+        }
+        .status.online { background: #2ecc71; }
+
+        #joinPanel {
+            flex: 1;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            gap: 12px;
+            padding: 30px;
+        }
+        #joinPanel h3 { color: #333; margin-bottom: 4px; }
+        #joinPanel input {
+            width: 100%;
+            padding: 10px 14px;
+            border: 1px solid #ccc;
+            border-radius: 6px;
+            font-size: 0.95rem;
+            outline: none;
+        }
+        #joinPanel input:focus { border-color: #4a90e2; }
+        #joinBtn {
+            width: 100%;
+            padding: 11px;
+            background: #4a90e2;
+            color: #fff;
+            border: none;
+            border-radius: 6px;
+            font-size: 0.95rem;
+            cursor: pointer;
+        }
+        #joinBtn:hover { background: #357abd; }
+        #joinError { color: red; font-size: 0.82rem; min-height: 16px; }
+
+        #chatPanel { flex: 1; display: none; flex-direction: column; overflow: hidden; }
+
+        #messages {
+            flex: 1;
+            overflow-y: auto;
+            padding: 14px 16px;
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+            background: #f7f8fa;
+        }
+
+        .msg { display: flex; flex-direction: column; max-width: 72%; }
+        .msg.self  { align-self: flex-end;   align-items: flex-end; }
+        .msg.other { align-self: flex-start; align-items: flex-start; }
+
+        .msg-name { font-size: 0.7rem; color: #888; margin-bottom: 3px; }
+
+        .bubble {
+            padding: 9px 13px;
+            border-radius: 14px;
+            font-size: 0.88rem;
+            line-height: 1.5;
+            word-break: break-word;
+        }
+        .msg.self  .bubble { background: #4a90e2; color: #fff; border-bottom-right-radius: 3px; }
+        .msg.other .bubble { background: #fff; color: #333; border-bottom-left-radius: 3px; border: 1px solid #e0e0e0; }
+
+        .sys {
+            align-self: center;
+            font-size: 0.72rem;
+            color: #999;
+            background: #ececec;
+            padding: 3px 12px;
+            border-radius: 12px;
+        }
+
+        .input-bar {
+            display: flex;
+            gap: 8px;
+            padding: 12px 14px;
+            border-top: 1px solid #e0e0e0;
+            background: #fff;
+            flex-shrink: 0;
+        }
+        .input-bar input {
+            flex: 1;
+            padding: 9px 14px;
+            border: 1px solid #ccc;
+            border-radius: 20px;
+            font-size: 0.88rem;
+            outline: none;
+        }
+        .input-bar input:focus { border-color: #4a90e2; }
+        #sendBtn {
+            padding: 9px 18px;
+            background: #4a90e2;
+            color: #fff;
+            border: none;
+            border-radius: 20px;
+            font-size: 0.88rem;
+            cursor: pointer;
+        }
+        #sendBtn:hover    { background: #357abd; }
+        #sendBtn:disabled { background: #aac4e8; cursor: not-allowed; }
+    </style>
+</head>
+<body>
+
+<div class="card">
+    <div class="header">
+        <h2>💬 Chat App</h2>
+        <span class="status" id="statusBadge">Offline</span>
+    </div>
+
+    <div id="joinPanel">
+        <h3>Enter your name to join</h3>
+        <input id="nameInput" type="text" placeholder="Your name..." maxlength="24" autocomplete="off"/>
+        <div id="joinError"></div>
+        <button id="joinBtn" onclick="joinChat()">Join Chat</button>
+    </div>
+
+    <div id="chatPanel">
+        <div id="messages"></div>
+        <div class="input-bar">
+            <input id="messageInput" type="text" placeholder="Type a message..."
+                   maxlength="500" autocomplete="off" onkeydown="handleKey(event)"/>
+            <button id="sendBtn" onclick="sendMessage()">Send</button>
+        </div>
+    </div>
+</div>
+
+<script>
+    // NOTE: @stomp/stompjs v7 UMD exposes the global StompJs (NOT Stomp)
+    // Use StompJs.Client with webSocketFactory — NOT the old Stomp.over() API
+
+    let stompClient = null;
+    let myName = '';
+
+    function setStatus(online) {
+        const badge = document.getElementById('statusBadge');
+        badge.textContent = online ? 'Online' : 'Offline';
+        badge.className   = 'status' + (online ? ' online' : '');
+    }
+
+    function joinChat() {
+        const nameInput = document.getElementById('nameInput');
+        const errorEl   = document.getElementById('joinError');
+        const name      = nameInput.value.trim();
+
+        if (!name) { errorEl.textContent = 'Please enter your name.'; return; }
+        errorEl.textContent = '';
+        myName = name;
+
+        const btn = document.getElementById('joinBtn');
+        btn.textContent = 'Connecting…';
+        btn.disabled    = true;
+
+        // ── StompJs.Client (v7) ──────────────────────────────────────────
+        stompClient = new StompJs.Client({
+            webSocketFactory: function () {
+                return new SockJS('/chat');          // matches registerStompEndpoints("/chat")
+            },
+
+            onConnect: function (frame) {
+                setStatus(true);
+
+                // Subscribe — matches @SendTo("/topic/messages") in ChatController
+                stompClient.subscribe('/topic/messages', function (msg) {
+                    const data = JSON.parse(msg.body);
+                    appendMessage(data.sender, data.content, data.sender === myName);
+                });
+
+                document.getElementById('joinPanel').style.display  = 'none';
+                document.getElementById('chatPanel').style.display  = 'flex';
+                document.getElementById('sendBtn').disabled = false;
+
+                appendSystem('You joined as ' + myName);
+                document.getElementById('messageInput').focus();
+            },
+
+            onStompError: function (frame) {
+                setStatus(false);
+                errorEl.textContent = 'Connection failed. Is the server running?';
+                btn.textContent = 'Join Chat';
+                btn.disabled    = false;
+            },
+
+            onDisconnect: function () { setStatus(false); }
+        });
+
+        stompClient.activate();   // starts the WebSocket connection
+    }
+
+    function sendMessage() {
+        const input   = document.getElementById('messageInput');
+        const content = input.value.trim();
+        if (!content || !stompClient || !stompClient.connected) return;
+
+        // Publish — matches @MessageMapping("/sendMessage") + prefix "/app"
+        stompClient.publish({
+            destination: '/app/sendMessage',
+            body: JSON.stringify({ sender: myName, content: content })
+        });
+
+        input.value = '';
+        input.focus();
+    }
+
+    function handleKey(e) {
+        if (e.key === 'Enter') sendMessage();
+    }
+
+    function appendMessage(sender, content, isSelf) {
+        const box    = document.getElementById('messages');
+        const wrap   = document.createElement('div');
+        wrap.className = 'msg ' + (isSelf ? 'self' : 'other');
+
+        const name   = document.createElement('div');
+        name.className   = 'msg-name';
+        name.textContent = isSelf ? 'You' : sender;
+
+        const bubble = document.createElement('div');
+        bubble.className   = 'bubble';
+        bubble.textContent = content;
+
+        wrap.appendChild(name);
+        wrap.appendChild(bubble);
+        box.appendChild(wrap);
+        box.scrollTop = box.scrollHeight;
+    }
+
+    function appendSystem(text) {
+        const box = document.getElementById('messages');
+        const el  = document.createElement('div');
+        el.className   = 'sys';
+        el.textContent = text;
+        box.appendChild(el);
+        box.scrollTop = box.scrollHeight;
+    }
+
+    document.getElementById('nameInput').addEventListener('keydown', function(e) {
+        if (e.key === 'Enter') joinChat();
+    });
+</script>
+
+</body>
+</html>
